@@ -38,6 +38,16 @@ PYODBC_KWARGS_BATCH_ACC = {
     "delegatekrbcreds": 1,
 }
 
+# PYODBC_KWARGS_SOLO_ACC ={
+#     "driver": "/opt/simba/carmel/libSparkODBC64.so",
+#     "host": "hermes.prod.vip.ebay.com",
+#     "port": 10001,
+#     "ssl": 1,
+#     "authmech": 3,
+#     "uid": "mirving",
+#     "pwd": getpass(),
+# }
+
 
 def load_json(filepath):
     with open(filepath, "r") as J:

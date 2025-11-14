@@ -2,18 +2,21 @@
 Usage:
 
 python aa00_always_labeling.py \
-  --labels_table_name select * from P_Consight_T.helphub_summaries_mki where etl_insert > '2025-10-22' \
+  --labels_table_name P_Consight_T.alwayson_labeled_mki \
   --clusters_table_name P_Consight_T.alwayson_clusters_mki \
   --save_folder /mnt/gcx-cscience/alwayson/backups/ \
   --env prod \
-  --krylov_labels mki_prod_15rps \
-  --limiter_max_rate 15
+  --krylov_labels mki_prod_12rps \
+  --limiter_max_rate 12
 """
 
 from pathlib import Path
 from collections import defaultdict, Counter
 import datetime as dt
+import numpy as np
 import logging
+import json
+import time
 import asyncio
 import pyodbc
 import torch
@@ -34,18 +37,18 @@ from prompts import transcript_label_parser, LABELLING_PROMPT_V2
 
 logger = logging.getLogger(__name__)
 
-def sql_get_unlabelled_transcripts():
+def sql_get_unlabelled_transcripts(labels_table_name:str):
     return f"""
     SELECT response_id as contact_id, contact_reason as summary_value
     FROM P_Consight_T.alwayson_summaries_mki
     where 1=1
-    and response_id not in (select distinct responseid from P_Consight_T.alwayson_labeled_mki)
+    and response_id not in (select distinct response_id from {labels_table_name})
     --LIMIT 100
     """
 
 def sql_get_cluster_summaries(clusters_table_name: str):
     return f"""
-    SELECT cluster_name, 'all' as cluster
+    SELECT cluster_name
     FROM {clusters_table_name}
     """
 
@@ -65,48 +68,42 @@ def get_rows_from_dw(sql: str, chunksize: int) -> tuple[list[tuple], list[str]]:
 
 def prep_labels_for_dw(
     labelling_results,
-    contact_id_2_clustering_id,
-    clustering_id_2_cluster_names,
-    cluster_name_2_cluster,
+    labels,
     report_low_score = True,
     report_low_score_threshold = 0.7,
     other_label = "Other"
 ) -> list[dict]:
+    start_time = time.time()
     now = dt.datetime.now().isoformat()
     labelling_results_matched = list()
-    print(labelling_results)
     for contact_id, label_raw in labelling_results.items():
-        clustering_id = contact_id_2_clustering_id[contact_id]
-        cluster_names = clustering_id_2_cluster_names[clustering_id]
+        cluster_names = labels
         if label_raw not in cluster_names:
             _, label_closest, score = find_closest_label([label_raw], cluster_names + [other_label])[0]
             
             if report_low_score and score < report_low_score_threshold:
                 logger.warning(f"Low matching score {round(score, 3)} for: {label_raw} -> {label_closest}")
 
-            # if (clustering_id, label_closest) not in cluster_name_2_cluster:
-            #     logger.warning(f"No cluster corresponding to pair ({clustering_id}, {label_closest})")
-            #     continue
-            
-            # cluster = cluster_name_2_cluster[(clustering_id, label_closest)]
+
             labelling_results_matched.append({
                 "contact_id": contact_id,
-            #    "cluster": cluster,
                 "label_raw": label_raw,
                 "label_closest": label_closest,
                 "score": score,
                 "etl_insert": now,
             })
         else:
-            cluster = cluster_name_2_cluster[(clustering_id, label_raw)]
             labelling_results_matched.append({
                 "contact_id": contact_id,
-                "cluster": cluster,
                 "label_raw": label_raw,
                 "label_closest": label_raw,
                 "score": 1.0,
                 "etl_insert": now,
             })
+    time.sleep(2)
+    elapsed = time.time() - start_time
+    logger.info(f"prep_labels_for_dw_fast took {elapsed:.2f} seconds")
+
     return labelling_results_matched
 
     
@@ -120,7 +117,7 @@ def insert_rows_to_dw(
 
     sql_prefix = f"""
     INSERT INTO {labels_table_name}
-    (responseid, label_raw, label_closest, score, etl_insert)
+    (response_id, label_raw, label_closest, score, etl_insert)
     VALUES
     """
 
@@ -130,13 +127,13 @@ def insert_rows_to_dw(
         batched_sql_statements = []
         
         for label in labels:
-            responseid = label["contact_id"]
+            response_id = label["contact_id"]
             label_raw = escape_sql_string(label["label_raw"])
             label_closest = escape_sql_string(label["label_closest"])
             score = label["score"]
             etl_insert = label["etl_insert"]
         
-            row = f"('{responseid}', '{label_raw}', '{label_closest}', '{score}', '{etl_insert}')"
+            row = f"('{response_id}', '{label_raw}', '{label_closest}', '{score}', '{etl_insert}')"
             rows.append(row)
         
             if len(rows) >= batch_sz:
@@ -191,17 +188,12 @@ async def etl_task(
     # GET THE UNLABELLED TRANSCRIPTS FROM THE DW
     ############################################
     logger.info("Getting the unlabelled transcripts from the DW...")
-    sql = sql_get_unlabelled_transcripts()
+    sql = sql_get_unlabelled_transcripts(labels_table_name=labels_table_name)
     res_unlabelled, _ = get_rows_from_dw(sql, chunksize)
     logger.info(f"Done, got {len(res_unlabelled)} rows.")
-    clustering_id = 'all'
-    # cluster = 'all'
-    summary_key = 'contact_reason'
-    contact_id_2_clustering_id = dict()
     summaries = defaultdict(dict)
     for contact_id, summary_value in res_unlabelled:
-        contact_id_2_clustering_id[contact_id] = clustering_id
-        summaries[contact_id][summary_key] = summary_value
+        summaries[contact_id] = summary_value
     #######################################
     # GET THE CLUSTER SUMMARIES FROM THE DW
     #######################################
@@ -210,12 +202,9 @@ async def etl_task(
     res_cluster_summaries, _ = get_rows_from_dw(sql, chunksize)
     logger.info(f"Done, got {len(res_cluster_summaries)} rows.")
     
-    clustering_id_2_cluster_names = defaultdict(list)
-    cluster_name_2_cluster = defaultdict()
-    for cluster_name, cluster in res_cluster_summaries:
-        clustering_id_2_cluster_names[clustering_id].append(cluster_name)
-        cluster_name_2_cluster[(clustering_id, cluster_name)] = cluster
-
+    cluster_name_2_cluster = []
+    for (cluster_name,) in res_cluster_summaries:
+        cluster_name_2_cluster.append(cluster_name)
     ##########################
     # LOAD THE EMBEDDING MODEL
     ##########################
@@ -231,9 +220,8 @@ async def etl_task(
     # PREPARE THE CLUSTER LABELS FOR THE LLM
     ########################################
     logger.info("Embedding the labels...")
-    cluster_id_2_cluster_names_emb = dict()
-    for clustering_id, names in tqdm(clustering_id_2_cluster_names.items()):
-        cluster_id_2_cluster_names_emb[clustering_id] = sent_transformer_model.encode(names)
+    labels = [v for v in cluster_name_2_cluster if v is not None]
+    cluster_emb = sent_transformer_model.encode(labels, convert_to_tensor = True, normalize_embeddings = True)
     logger.info("Done.")
 
     #########################
@@ -241,28 +229,21 @@ async def etl_task(
     #########################
     logger.info("Preparing prompts...")
     input_for_llm = dict()
-    cluster_counts = Counter()
+
     for contact_id in tqdm(summaries):
-        if None in summaries[contact_id].values() or "contact_reason" not in summaries[contact_id].keys():
+        if summaries[contact_id] is None:
             continue
-        if summaries[contact_id]["contact_reason"].lower().startswith("unable to summarise"):
+        if summaries[contact_id].lower().startswith("unable to summarise"):
             continue
 
-        contact_reason = summaries[contact_id]["contact_reason"]
-        clustering_id = contact_id_2_clustering_id[contact_id]
-        cluster_counts[clustering_id] += 1
+        contact_reason = summaries[contact_id]
 
-        cluster_names = clustering_id_2_cluster_names[clustering_id]
-        #cluster_names = res_cluster_summaries.tolist()
-        cluster_names_emb = cluster_id_2_cluster_names_emb[clustering_id]
-
-        print('cluster_names', cluster_names)
-        print('cluster_names_emb', cluster_names_emb)
         
-        contact_reason_embedded = sent_transformer_model.encode(contact_reason, show_progress_bar=False)
-        similarity_scores = sent_transformer_model.similarity(contact_reason_embedded, cluster_names_emb)[0]
+        contact_reason_embedded = sent_transformer_model.encode(contact_reason, convert_to_tensor=True, normalize_embeddings=True, show_progress_bar=False)
+        similarity_scores = sent_transformer_model.similarity(contact_reason_embedded, cluster_emb)[0]
         scores, indices = torch.topk(similarity_scores, k=10)
-        relevant_labels = [cluster_names[idx] for idx in indices]
+        idx_list = indices.tolist()
+        relevant_labels = [labels[idx] for idx in idx_list]
         
         input_for_llm[contact_id] = {
             "contact_reason": contact_reason,
@@ -270,8 +251,7 @@ async def etl_task(
         }
 
 
-    for clustering_id, count in cluster_counts.items():
-        logger.info(f"Cluster {clustering_id} has {count} contact ids.")
+
     
     ###########################################
     # CREATE THE MODEL WRAPPER, CHAIN + LIMITER
@@ -296,6 +276,10 @@ async def etl_task(
         contact_id: v["label"]
         for contact_id, v in labelling_results.items()
     }
+    now = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    save_file = save_folder / f"pre_labelling-v2-{now}.json"
+    logger.info(f"Saving local copy to {save_file}.")
+    save_json(labelling_results, save_file)
 
     ##############################
     # PREP DATA FOR INSERT INTO DW
@@ -303,9 +287,7 @@ async def etl_task(
     logger.info("Preparing the data for insert to DW...")
     labelling_results_matched = prep_labels_for_dw(
         labelling_results,
-        contact_id_2_clustering_id,
-        clustering_id_2_cluster_names,
-        cluster_name_2_cluster
+        labels
     )
     for dat in labelling_results_matched[:log_samples]:
         logger.debug(dat)
@@ -342,32 +324,6 @@ async def etl_task(
         labels_table_name=labels_table_name
     )
 
-    # ########################
-    # # COMPUTE STATS ON TABLE
-    # ########################
-    # sql_stats = f"""
-    # SELECT COUNT(*) AS ROW_COUNT,
-    #        COUNT(DISTINCT contact_id) AS DISTINCT_CONTACT_ID,
-    #        MAX(etl_insert) AS MAX_ETL,
-    #        MIN(etl_insert) AS MIN_ETL
-    # FROM {labels_table_name}
-    # """
-    
-    # with pyodbc.connect(**PYODBC_KWARGS_BATCH_ACC) as conn:
-    #     logger.info(f"Getting stats on {labels_table_name}...")
-        
-    #     cursor = conn.cursor()
-    #     cursor.execute(sql_stats)
-    #     res = cursor.fetchall()
-        
-    #     columns = [column[0] for column in cursor.description]
-    #     data = res[0] if res else None
-        
-    #     if data:
-    #         stats = dict(zip(columns, data))
-    #         logger.info(f"Stats for {labels_table_name}: {stats}")
-    #     else:
-    #         logger.warning(f"No results found for {labels_table_name}")
 
 def main(            
     labels_table_name,
@@ -438,7 +394,7 @@ def generate_arg_parser():
         "--stop_after_attempt",
         type=int,
         help="Chain retry handler attempts",
-        default=5,
+        default=15,
     )
     parser.add_argument(
         "--chunksize",
@@ -518,7 +474,7 @@ def create_krylov_task(args):
             args.record_exc,
             args.log_samples,
         ],
-        docker_image="hub.tess.io/sfordham/chomsky:2025.09.fixes",
+        docker_image="hub.tess.io/mirving/chomsky_transformer:2025.11.11",
     )
     task.add_file("./utils.py")
     task.add_file("./prompts.py")

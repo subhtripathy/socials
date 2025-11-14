@@ -2,10 +2,10 @@
 Usage:
 
 python a04_always_matrix_build.py \
-    --labels_path /mnt/gcx-cscience/alwayson/always_on_clusters_to_reconcile.json \
+    --labels_path /mnt/gcx-cscience/alwayson/always_on_clusters_to_reconcile_v2.json \
     --save_folder /mnt/gcx-cscience/alwayson/ \
-    --krylov_labels alwayson_matrix_build_prod_5 \
-    --max_rate 5
+    --krylov_labels alwayson_matrix_build_prod_12 \
+    --max_rate 12
 """
 
 from pathlib import Path

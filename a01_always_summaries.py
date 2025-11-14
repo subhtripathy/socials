@@ -4,7 +4,7 @@ Example usage:
 python a01_always_summaries.py \
        --save_folder /mnt/gcx-cscience/alwayson/summaries_backup \
        --save_table P_Consight_T.alwayson_summaries_mki \
-       --krylov_labels 'mki_always_on_LLM_12rps' \
+       --krylov_labels 'mki_alwayson_prod_12rps' \
        --max_rate 12
 """
 from pathlib import Path
@@ -22,7 +22,7 @@ from aiolimiter import AsyncLimiter
 from langchain_core.output_parsers import JsonOutputParser
 from pychomsky.chchat import AzureOpenAIChatWrapper
 from pydantic import BaseModel, Field
-from utils import PYODBC_KWARGS_BATCH_ACC, throttled_invoke, load_pickle
+from utils import PYODBC_KWARGS_BATCH_ACC, throttled_invoke, load_pickle #, PYODBC_KWARGS_SOLO_ACC
 
 
 logger = logging.getLogger(__name__)
@@ -32,16 +32,17 @@ class SummaryLabel(BaseModel):
     emotion: str
     sentiment: int
     buyerseller:str
+    churnintent: str
 
 summary_parser = JsonOutputParser(pydantic_object=SummaryLabel)
 
 summary_prompt = PromptTemplate.from_template(
     """
-    Pretend that you are a customer service analyst for an E-commerce platform. Customers are asked to answer a question about their experience with digital customer service. You will be shown these natural language responses. Your task is to summaries the customer's response in four different ways. 
-    First you should provide a summary of the customer's response. This response should be a string. If unable to summarize, return the string "unable to summarize". Second you should describe in one word the emotion that the customer is expressing. This response should be a string. If unable to identify an emotion return the string "None". Third you should describe the customer's sentiment. On a scale of 1 to 5 where 1 is the most negative sentiment and 5 is the most positive sentiment. This response should be an int. If unable to identify a sentiment, return the int 0. Fourth you should describe if the customer is a buyer or seller on the e-commerce platform. Your response should be a string "buyer" or "seller". If unable to identify buyer or seller return the string "other". 
+    Pretend that you are a customer service analyst for an E-commerce platform. Customers are asked to answer a question about their experience with digital customer service. You will be shown these natural language responses. Your task is to summaries the customer's response in five different ways. 
+    First you should provide a summary of the customer's response. This response should be a string. If unable to summarize, return the string "unable to summarize". Second you should describe in one word the emotion that the customer is expressing. This response should be a string. If unable to identify an emotion return the string "None". Third you should describe the customer's sentiment. On a scale of 1 to 5 where 1 is the most negative sentiment and 5 is the most positive sentiment. This response should be an int. If unable to identify a sentiment, return the int 0. Fourth you should describe if the customer is a buyer or seller on the e-commerce platform. Your response should be a string "buyer" or "seller". If unable to identify buyer or seller return the string "other". Fifth you should indicate if the customer is likely to churn or has intent to leave the platform. Your response should be a string "yes" or "no". If unable to identify churn intent return the string "no".
     The customers' responses may be in different languages, but you should always respond in English.
     On this platform, customers are referred to as members and customer service agents are referred to as teammates.
-    You should return a valid json with four keys "contact_reason" which contains the summary of the customer's response. "emotion" which contains the one word description of the customer's emotion. "sentiment" which contains the int description of the customer's sentiment. "buyerseller" which contains the one of the strings "buyer", "seller", "other" indicating which of those three options best describes the customer.
+    You should return a valid json with four keys "contact_reason" which contains the summary of the customer's response. "emotion" which contains the one word description of the customer's emotion. "sentiment" which contains the int description of the customer's sentiment. "buyerseller" which contains the one of the strings "buyer", "seller", "other" indicating which of those three options best describes the customer. "churnintent" which contains the one of the strings "yes" or "no" indicating if the customer is likely to churn or has intent to leave the platform. Nothing else should be included in your response.
 
     Here is the customer's response:
     {answer1}
@@ -61,7 +62,7 @@ def insert_rows_to_dw(
 
     sql_prefix = f"""
     INSERT INTO {save_table_name}
-    (response_id, contact_reason, emotion, sentiment, etl_insert, buyerseller)
+    (response_id, contact_reason, emotion, sentiment, etl_insert, buyerseller, churnintent)
     VALUES
     """
 
@@ -77,8 +78,9 @@ def insert_rows_to_dw(
             sentiment = summary["sentiment"]
             etl_insert = dt.datetime.now().isoformat()
             buyerseller = escape_sql_string(summary['buyerseller'].lower())
+            churnintent = escape_sql_string(summary['churnintent'].lower())
 
-            row = f"('{response_object_id}', '{contact_reason}', '{emotion}', '{sentiment}', '{etl_insert}', '{buyerseller}')"
+            row = f"('{response_object_id}', '{contact_reason}', '{emotion}', '{sentiment}', '{etl_insert}', '{buyerseller}','{churnintent}')"
             rows.append(row)
         
             if len(rows) >= batch_sz:
@@ -110,13 +112,12 @@ async def label_sample(
     max_tokens = int(max_tokens)
     max_rate = int(max_rate)
     stop_after_attempt = int(stop_after_attempt)
-
+    
+    
     with pyodbc.connect(**PYODBC_KWARGS_BATCH_ACC) as conn:
         sql = f"""
-            select responseid_1, open_text_consolidated 
-            from P_Consight_T.mki_always_on_ 
-            where open_text_consolidated is not null
-            and responseid_1 not in (select response_id from P_Consight_T.alwayson_summaries_mki)
+            select record_id, combined_text from P_Consight_T.always_on_raw_verbatim
+            where record_id not in (select distinct response_id from {save_table})
             --limit 100
         """
         cursor = conn.cursor()
@@ -173,6 +174,7 @@ async def label_sample(
             'emotion': (v or {}).get('emotion', 'UNKNOWN'),
             'sentiment': (v or {}).get('sentiment', 'UNKNOWN'),
             'buyerseller': (v or {}).get('buyerseller', 'UNKNOWN'),
+            'churnintent': (v or {}).get('churnintent', 'UNKNOWN'),
         }
 
     insert_rows_to_dw(
