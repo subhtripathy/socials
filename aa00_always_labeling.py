@@ -500,12 +500,12 @@ if __name__ == "__main__":
     task = create_krylov_task(args)
 
     krylov.use_account(account_name=KRYLOV_PRINCIPAL, yubikey_required=True)
-    session.generate_service_account_token(args.service_account)
-    krylov.use_account(
-        account_name=args.service_account,
-        namespace=args.namespace,
-        yubikey_required=False,
-    )
+    # session.generate_service_account_token(args.service_account)
+    # krylov.use_account(
+    #     account_name=args.service_account,
+    #     namespace=args.namespace,
+    #     yubikey_required=False,
+    # )
 
     session.submit_experiment(
         obj=task,

@@ -4,8 +4,9 @@ Example usage:
 python a01_always_summaries.py \
        --save_folder /mnt/gcx-cscience/alwayson/summaries_backup \
        --save_table P_Consight_T.alwayson_summaries_mki \
-       --krylov_labels 'mki_alwayson_prod_12rps' \
-       --max_rate 12
+       --env sandbox \
+       --krylov_labels 'mki_alwayson_sandbox_3rps' \
+       --max_rate 3
 """
 from pathlib import Path
 from ast import literal_eval
@@ -39,13 +40,20 @@ summary_parser = JsonOutputParser(pydantic_object=SummaryLabel)
 summary_prompt = PromptTemplate.from_template(
     """
     Pretend that you are a customer service analyst for an E-commerce platform. Customers are asked to answer a question about their experience with digital customer service. You will be shown these natural language responses. Your task is to summaries the customer's response in five different ways. 
-    First you should provide a summary of the customer's response. This response should be a string. If unable to summarize, return the string "unable to summarize". Second you should describe in one word the emotion that the customer is expressing. This response should be a string. If unable to identify an emotion return the string "None". Third you should describe the customer's sentiment. On a scale of 1 to 5 where 1 is the most negative sentiment and 5 is the most positive sentiment. This response should be an int. If unable to identify a sentiment, return the int 0. Fourth you should describe if the customer is a buyer or seller on the e-commerce platform. Your response should be a string "buyer" or "seller". If unable to identify buyer or seller return the string "other". Fifth you should indicate if the customer is likely to churn or has intent to leave the platform. Your response should be a string "yes" or "no". If unable to identify churn intent return the string "no".
+
+    First you should provide a summary of the customer's response. This response should be a string. If unable to summarize, return the string "unable to summarize". 
+    Second you will be provided a list of emotions. From this list, select the emotion that most accurately describes the emotion that the customer is expressing. This response should be an exact match to an emotion on the list. Do not create new options. If unable to identify an emotion return the string "none". 
+    Third you should describe the customer's sentiment. On a scale of 1 to 5 where 1 is the most negative sentiment and 5 is the most positive sentiment. This response should be an int. If unable to identify a sentiment, return the int 0. 
+    Fourth you should describe if the customer is a buyer or seller on the e-commerce platform. Your response should be a string "buyer" or "seller". If unable to identify buyer or seller return the string "other". 
+    Fifth you should indicate if the customer is likely to churn or has intent to leave the platform. Your response should be a string "yes" or "no". If unable to identify churn intent return the string "no".
     The customers' responses may be in different languages, but you should always respond in English.
     On this platform, customers are referred to as members and customer service agents are referred to as teammates.
     You should return a valid json with four keys "contact_reason" which contains the summary of the customer's response. "emotion" which contains the one word description of the customer's emotion. "sentiment" which contains the int description of the customer's sentiment. "buyerseller" which contains the one of the strings "buyer", "seller", "other" indicating which of those three options best describes the customer. "churnintent" which contains the one of the strings "yes" or "no" indicating if the customer is likely to churn or has intent to leave the platform. Nothing else should be included in your response.
 
     Here is the customer's response:
     {answer1}
+    Here is the list of emotions:
+    {emotions}
     """,
     partial_variables={
         "format_instructions": summary_parser.get_format_instructions()
@@ -101,7 +109,9 @@ def insert_rows_to_dw(
 async def label_sample(
     save_folder: str,
     save_table: str,
-    model_name: str,
+    env,
+    model_name_sandbox,
+    model_name_prod,
     chgw_endpoint: str,
     temperature: str,
     max_tokens: str,
@@ -125,13 +135,28 @@ async def label_sample(
         cursor.execute(sql)
         summaries = cursor.fetchall()
 
+    with pyodbc.connect(**PYODBC_KWARGS_BATCH_ACC) as conn:
+        sql = """
+            select distinct emotion_real 
+            from P_Consight_T.emotion_list_mki
+        """
+        cursor = conn.cursor()
+        logger.info(f"Executing SQL: {sql}")
+        cursor.execute(sql)
+        
+        # Extract each value into a simple Python list
+        emotions = [row[0] for row in cursor.fetchall()]
 
-    model = AzureOpenAIChatWrapper(
-        model_name=model_name,
-        chgw_endpoint=chgw_endpoint,
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
+    emotions_str = ", ".join(emotions)
+
+    if env == "sandbox":
+        model_args = {"model_name": model_name_sandbox}
+    elif env == "prod":
+        model_args = {"model_name": model_name_prod, "chgw_endpoint": chgw_endpoint}
+    else:
+        raise ValueError(f"Unknown option for `env`: {env}")
+
+    model = AzureOpenAIChatWrapper(**model_args, temperature=temperature, max_tokens=max_tokens)
     limiter = AsyncLimiter(max_rate=max_rate, time_period=1)
 
     label_chain = (
@@ -146,7 +171,7 @@ async def label_sample(
 
     inputs_for_llm = dict()
     for contact_id, answer1 in summaries:
-        inputs_for_llm[contact_id] = {"answer1": answer1}
+        inputs_for_llm[contact_id] = {"answer1": answer1, 'emotions': emotions_str}
 
     logger.info("Starting invoke to LLM...")
     res = await throttled_invoke(
@@ -186,7 +211,9 @@ async def label_sample(
 def main(
     save_folder: str,
     save_table: str,
-    model_name: str,
+    env: str,
+    model_name_sandbox: str,
+    model_name_prod: str,
     chgw_endpoint: str,
     temperature: str,
     max_tokens: str,
@@ -202,7 +229,9 @@ def main(
         label_sample(
             save_folder=save_folder,
             save_table=save_table,
-            model_name=model_name,
+            env=env,
+            model_name_sandbox=model_name_sandbox,
+            model_name_prod=model_name_prod,
             chgw_endpoint=chgw_endpoint,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -239,10 +268,17 @@ def generate_arg_parser():
     parser.add_argument("--cpu", type=int, default=16, help="# of CPU to use.")
     parser.add_argument("--memory", type=int, default=64, help="Memory to use in GB.")
     parser.add_argument(
-        "--model_name",
+        "--env", type=str, choices=["prod", "sandbox"], default="sandbox"
+    )
+    parser.add_argument(
+        "--model_name_sandbox",
+        type=str,
+        default="azure-chat-completions-gpt-4-1-mini-2025-04-14-sandbox",
+    )
+    parser.add_argument(
+        "--model_name_prod",
         type=str,
         default="azure-chat-completions-gpt-4-1-nano-2025-04-14",
-        help="LLM model name.",
     )
     parser.add_argument(
         "--chgw_endpoint",
@@ -277,7 +313,9 @@ def create_krylov_task(args):
         args=[
             args.save_folder,
             args.save_table,
-            args.model_name,
+            args.env,
+            args.model_name_sandbox,
+            args.model_name_prod,
             args.chgw_endpoint,
             args.temperature,
             args.max_tokens,
@@ -310,12 +348,12 @@ if __name__ == "__main__":
     task = create_krylov_task(args)
 
     krylov.use_account(account_name=KRYLOV_PRINCIPAL, yubikey_required=True)
-    session.generate_service_account_token(args.service_account)
-    krylov.use_account(
-        account_name=args.service_account,
-        namespace=args.namespace,
-        yubikey_required=False,
-    )
+    # session.generate_service_account_token(args.service_account)
+    # krylov.use_account(
+    #     account_name=args.service_account,
+    #     namespace=args.namespace,
+    #     yubikey_required=False,
+    # )
 
     session.submit_experiment(
         obj=task,

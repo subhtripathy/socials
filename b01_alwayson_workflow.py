@@ -9,11 +9,13 @@ from aa00_always_labeling import create_krylov_task as create_labelling_task
 NS_SUMMARISATION_ETL = argparse.Namespace(
     save_table="P_Consight_T.alwayson_summaries_mki",
     save_folder="/mnt/gcx-cscience/alwayson/summaries_backup",
-    model_name="azure-chat-completions-gpt-4-1-nano-2025-04-14", 
+    env='sandbox', 
+    model_name_sandbox="azure-chat-completions-gpt-4-1-nano-2025-04-14-sandbox",
+    model_name_prod="azure-chat-completions-gpt-4-1-nano-2025-04-14",
     chgw_endpoint="https://chomskygw78.vip.ebay.com/api/v1/genai",
     temperature=0.0,
     max_tokens=1200,
-    max_rate=12,
+    max_rate=3,
     stop_after_attempt=15,
     record_exc=True,
     cpu=16,
@@ -25,13 +27,13 @@ NS_LABELLING_ETL = argparse.Namespace(
     labels_table_name="P_Consight_T.alwayson_labeled_mki",
     clusters_table_name="P_Consight_T.alwayson_clusters_mki",
     save_folder="/mnt/gcx-cscience/alwayson/backups/",
-    env="prod",
-    model_name_sandbox="azure-chat-completions-gpt-4-1-mini-2025-04-14-sandbox",
+    env="sandbox",
+    model_name_sandbox="azure-chat-completions-gpt-4-1-nano-2025-04-14-sandbox",
     model_name_prod="azure-chat-completions-gpt-4-1-nano-2025-04-14",
     chgw_endpoint="https://chomskygw78.vip.ebay.com/api/v1/genai",
     temperature=0.0,
     max_tokens=1200,
-    limiter_max_rate=12,
+    limiter_max_rate=3,
     stop_after_attempt=15,
     chunksize=500_000,
     record_exc=True,
@@ -70,12 +72,12 @@ if __name__ == "__main__":
     session = krylov.Session(namespace=session_args.namespace)
 
     krylov.use_account(account_name=session_args.account_name, yubikey_required=True)
-    session.generate_service_account_token(session_args.service_account)
-    krylov.use_account(
-        account_name=session_args.service_account,
-        namespace=session_args.namespace,
-        yubikey_required=False,
-    )
+    # session.generate_service_account_token(session_args.service_account)
+    # krylov.use_account(
+    #     account_name=session_args.service_account,
+    #     namespace=session_args.namespace,
+    #     yubikey_required=False,
+    # )
 
     workflow = generate_workflow()
 
@@ -83,5 +85,5 @@ if __name__ == "__main__":
         obj=workflow,
         experiment_name=session_args.experiment_name,
         project=session_args.project,
-        labels = ['mki_prod_12rps']
+        labels = ['mki_sandbox_3rps']
     )
