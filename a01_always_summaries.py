@@ -8,6 +8,12 @@ python a01_always_summaries.py \
        --krylov_labels 'mki_alwayson_sandbox_3rps' \
        --max_rate 3
 """
+# python a01_always_summaries.py \
+#        --save_folder /mnt/gcx-cscience/st_socials/summaries_backup \
+#        --save_table P_subhtrip_T.social_summaries \
+#        --env prod \
+#        --krylov_labels 'st_social_summaries_sandbox_3rps' \
+#        --max_rate 3
 from pathlib import Path
 from ast import literal_eval
 import logging
@@ -126,9 +132,26 @@ async def label_sample(
     
     with pyodbc.connect(**PYODBC_KWARGS_BATCH_ACC) as conn:
         sql = f"""
-            select record_id, combined_text from P_Consight_T.always_on_raw_verbatim
-            where record_id not in (select distinct response_id from {save_table})
-            --limit 100
+            SELECT
+        record_id,
+        combined_text
+    FROM (
+        SELECT
+            thread_url AS record_id,
+            first_post_text AS combined_text,
+            ROW_NUMBER() OVER (
+                PARTITION BY thread_url
+                ORDER BY thread_url
+            ) AS rn
+        FROM P_SS_IAC_T.Community_pages_dec2025
+        WHERE thread_url IS NOT NULL
+    ) t
+    WHERE rn = 1
+      AND record_id NOT IN (
+          SELECT DISTINCT response_id
+          FROM {save_table}
+          WHERE response_id IS NOT NULL
+      )
         """
         cursor = conn.cursor()
         logger.info(f"Executing SQL: {sql}")
@@ -179,7 +202,7 @@ async def label_sample(
     )
 
     now = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    save_path = Path(save_folder) / f"alwayson_summaries_{now}.pkl"
+    save_path = Path(save_folder) / f"social_summaries_{now}.pkl"
     with open(save_path, "wb") as F:
         pickle.dump(res, F)
         logger.info(f"Results saved to file: {save_path}")
@@ -348,17 +371,17 @@ if __name__ == "__main__":
     task = create_krylov_task(args)
 
     krylov.use_account(account_name=KRYLOV_PRINCIPAL, yubikey_required=True)
-    # session.generate_service_account_token(args.service_account)
-    # krylov.use_account(
-    #     account_name=args.service_account,
-    #     namespace=args.namespace,
-    #     yubikey_required=False,
-    # )
+    session.generate_service_account_token(args.service_account)
+    krylov.use_account(
+        account_name=args.service_account,
+        namespace=args.namespace,
+        yubikey_required=False,
+    )
 
     session.submit_experiment(
         obj=task,
         project=args.project,
-        experiment_name="alwayson_summaries",
+        experiment_name="social_summaries",
         parameters=vars(args),
         labels=args.krylov_labels,
     )

@@ -9,6 +9,13 @@ python aa00_always_labeling.py \
   --krylov_labels mki_prod_12rps \
   --limiter_max_rate 12
 """
+# python aa00_always_labeling.py \
+#   --labels_table_name P_subhtrip_T.socials_labeled \
+#   --clusters_table_name P_subhtrip_T.socials_clusters_v2 \
+#   --save_folder /mnt/gcx-cscience/socials/backups/ \
+#   --env prod \
+#   --krylov_labels mki_prod_7rps \
+#   --limiter_max_rate 7
 
 from pathlib import Path
 from collections import defaultdict, Counter
@@ -40,7 +47,7 @@ logger = logging.getLogger(__name__)
 def sql_get_unlabelled_transcripts(labels_table_name:str):
     return f"""
     SELECT response_id as contact_id, contact_reason as summary_value
-    FROM P_Consight_T.alwayson_summaries_mki
+    FROM P_subhtrip_T.social_summaries
     where 1=1
     and response_id not in (select distinct response_id from {labels_table_name})
     --LIMIT 100
@@ -511,7 +518,7 @@ if __name__ == "__main__":
         obj=task,
         project=args.project,
         labels=args.krylov_labels,
-        experiment_name="always_on_cluster_labels",
+        experiment_name="social_cluster_labels",
         parameters=vars(args)
     )
     logger.info(task.get_working_directory())

@@ -1,0 +1,4 @@
+datasets==3.0.0
+dill==0.3.0
+# multiprocess==0.70.18
+pyarrow==22.0.0

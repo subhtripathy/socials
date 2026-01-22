@@ -7,6 +7,11 @@ python a02_always_sample_cluster.py \
     --max_rate 5 \
     --krylov_labels mki-prod-5rps
 """
+# python a02_always_sample_cluster.py \
+#     --save_folder /mnt/gcx-cscience/st_socials/ \
+#     --sample_size 2156 \
+#     --max_rate 5 \
+#     --krylov_labels mki-prod-5rps
 
 from pathlib import Path
 from ast import literal_eval
@@ -77,7 +82,7 @@ async def label_sample(
 
         sql = f"""
         SELECT response_id, contact_reason
-        FROM P_Consight_T.alwayson_summaries_mki
+        FROM P_subhtrip_T.social_summaries
         LIMIT {sample_size}
         """
         cursor = conn.cursor()
@@ -260,7 +265,7 @@ if __name__ == "__main__":
     session.submit_experiment(
         obj=task,
         project=args.project,
-        experiment_name="always_samples",
+        experiment_name="social_comm_summaries",
         parameters=vars(args),
         labels=args.krylov_labels,
     )

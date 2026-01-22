@@ -8,6 +8,12 @@ python a04_always_matrix_build.py \
     --max_rate 12
 """
 
+# python a04_always_matrix_build.py \
+#     --labels_path /mnt/gcx-cscience/st_socials/socials_comm_clusters_to_reconcile_v2.json \
+#     --save_folder /mnt/gcx-cscience/st_socials/ \
+#     --krylov_labels socials_comm_matrix_build_prod_7 \
+#     --max_rate 7
+
 from pathlib import Path
 import logging
 import datetime as dt
@@ -123,7 +129,7 @@ async def reconciliation(
     )
 
     now = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    save_path = Path(save_folder) / f"alwayson_reconciliation_{now}.pkl"
+    save_path = Path(save_folder) / f"socials_comm_reconciliation_{now}.pkl"
     with open(save_path, "wb") as f:
         pickle.dump(res, f)
         logger.info(f"Saving reconciliation results to {save_path}.")
@@ -231,7 +237,7 @@ def create_krylov_task(args):
             args.max_rate,
             args.stop_after_attempt,
         ],
-        docker_image="hub.tess.io/sfordham/chomsky:latest",
+        docker_image="hub.tess.io/mirving/chomsky_transformer:2025.12",
     )
     task.add_file("./utils.py")
     task.add_cpu(args.cpu)
@@ -268,7 +274,7 @@ if __name__ == "__main__":
     session.submit_experiment(
         obj=task,
         project=args.project,
-        experiment_name="alwayson_reconciliation",
+        experiment_name="socials_comm_reconciliation",
         labels=args.krylov_labels,
     )
     print(task.get_working_directory())
